@@ -762,7 +762,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);height:100vh
       <span style="font-size:13px;color:var(--text2);white-space:nowrap;">🏍️ Rider:</span>
       <select id="delivery-rider"
         style="flex:1;background:var(--surface2);border:1px solid rgba(230,126,34,0.4);border-radius:8px;padding:6px 10px;color:var(--text);font-family:'Outfit',sans-serif;font-size:13px;font-weight:700;outline:none;"
-        onchange="saveTableOrder()">
+        onchange="assignRiderToOrder(this.value)">
         <option value="">— Unassigned —</option>
       </select>
     </div>
@@ -1492,7 +1492,7 @@ async function sbWrite(table, op, payload, match) {
 
 const BRANCHES = {
   SADAT: { id:'SADAT', name:'Sadat Colony', address:'Sadaat Colony, Multan, Punjab, Pakistan', phone:'923069837601',
-    riders: [], riderPhones: {} }
+    riders: ['Hussain','Haroon','Nabeel','Hadi','Subhan'], riderPhones: {} }
 };
 
 // Staff PINs — Admin PIN 1234 is master override
@@ -5372,6 +5372,7 @@ const timerColor = isCompleted ? 'var(--text3)' : 'var(--red)';
       <div style="font-size:12px;color:var(--text3);margin-bottom:7px;font-family:'Outfit',sans-serif;font-weight:700;letter-spacing:1px;text-transform:uppercase;">Assign Rider:</div>
       <div class="dc-riders" id="riders-${o.id}">
         ${riders.map(r=>`<button class="rider-pill ${o.rider===r?'active':''}" onclick="assignRiderDel('${o.id}','${r}',this)">${r}</button>`).join('')}
+        ${o.rider?`<button class="rider-pill" style="background:rgba(192,57,43,0.15);color:var(--red);border-color:rgba(192,57,43,0.4);" onclick="clearRiderDel('${o.id}')">✕ Clear</button>`:''}
       </div>
       <div class="dc-actions">
         ${o.status==='WAITING'?`<button class="dc-btn blue" onclick="updateDeliveryStatus('${o.id}','PREPARING')">▶ Preparing</button>`:''}
@@ -5382,15 +5383,213 @@ const timerColor = isCompleted ? 'var(--text3)' : 'var(--red)';
         <button class="dc-btn red" onclick="deleteDelivery('${o.id}')">🗑️</button>
       </div>
     `;
-    grid.appendChild(card);
+        grid.appendChild(card);
   });
+
+  renderRiderAuditLog();
+}
+
+// ── RIDER AUDIT HELPERS ──
+function recordRiderEvent(orderId, rider, action) {
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  events.push({
+    orderId: orderId,
+    orderBill: (orderId||'').toString().slice(0,8).toUpperCase(),
+    rider: rider || '',
+    action: action,
+    time: new Date().toISOString()
+  });
+  if (events.length > 500) events = events.slice(-500);
+  localStorage.setItem('rider_events', JSON.stringify(events));
+}
+
+function renderRiderAuditLog() {
+  const wrap = document.getElementById('rider-audit-result');
+  if (!wrap) return;
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  if (events.length === 0) { wrap.style.display = 'none'; wrap.innerHTML = ''; return; }
+  wrap.style.display = 'block';
+  const rows = events.slice().reverse().slice(0, 100).map(e => {
+    const time = new Date(e.time).toLocaleString('en-PK');
+    const color = e.action === 'ASSIGNED' ? 'var(--green)' : 'var(--red)';
+    return `<tr>
+      <td style="padding:6px 10px;color:var(--text2);font-size:12px;">${time}</td>
+      <td style="padding:6px 10px;color:var(--text);font-size:12px;font-weight:700;">#${e.orderBill || '—'}</td>
+      <td style="padding:6px 10px;color:var(--orange);font-size:12px;font-weight:700;">${e.rider || '—'}</td>
+      <td style="padding:6px 10px;color:${color};font-size:12px;font-weight:700;">${e.action}</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `
+    <div style="font-family:'Outfit',sans-serif;font-size:13px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:var(--text3);margin-bottom:8px;">Rider Activity Log</div>
+    <div style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead><tr style="background:var(--surface2);">
+          <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Time</th>
+          <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Order</th>
+          <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Rider</th>
+          <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Action</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <button onclick="if(confirm('Clear the entire rider audit log?')){localStorage.removeItem('rider_events');renderRiderAuditLog();}" style="margin-top:8px;padding:5px 12px;border-radius:6px;background:rgba(192,57,43,0.15);color:var(--red);border:1px solid rgba(192,57,43,0.3);font-size:11px;font-weight:700;cursor:pointer;">🗑️ Clear Audit Log</button>
+  `;
+}
+
+async function clearRiderDel(orderId) {
+  await sbWrite('kitchen_orders', 'update', { rider: '' }, { eq: [['id', orderId]] });
+  recordRiderEvent(orderId, '', 'CLEARED');
+  showToast('Rider cleared — recorded in audit log', 'info');
+  renderRiderAuditLog();
+  setTimeout(renderDeliveryView, 400);
+}
+
+function assignRiderToOrder(riderName) {
+  // Used by the dropdown in the order panel
+  const order = (typeof getCurrentOrder === 'function') ? getCurrentOrder() : null;
+  if (!order) return;
+  order.rider = riderName || '';
+  order.rider_assigned_at = new Date().toISOString();
+  recordRiderEvent(order.id, riderName, riderName ? 'ASSIGNED' : 'CLEARED');
+  if (typeof saveTableOrder === 'function') saveTableOrder();
+  if (typeof renderDeliveryView === 'function') renderDeliveryView();
+  renderRiderAuditLog();
+  showToast(riderName ? `Assigned ${riderName}` : 'Rider cleared', riderName ? 'success' : 'info');
 }
 
 async function assignRiderDel(orderId, rider, btn) {
   document.querySelectorAll(`#riders-${orderId} .rider-pill`).forEach(b=>b.classList.remove('active'));
-  btn.classList.add('active');
+  if (btn) btn.classList.add('active');
   await sbWrite('kitchen_orders', 'update', { rider }, { eq: [['id', orderId]] });
+  recordRiderEvent(orderId, rider, 'ASSIGNED');
   showToast(`Assigned ${rider}`,'success');
+  renderRiderAuditLog();
+  setTimeout(renderDeliveryView, 400);
+}
+
+async function clearRiderDel(orderId) {
+  await sbWrite('kitchen_orders', 'update', { rider: '' }, { eq: [['id', orderId]] });
+  recordRiderEvent(orderId, '', 'CLEARED');
+  showToast('Rider cleared — recorded in audit log', 'info');
+  renderRiderAuditLog();
+  setTimeout(renderDeliveryView, 400);
+}
+
+function recordRiderEvent(orderId, rider, action) {
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  events.push({
+    orderId: orderId,
+    orderBill: (orderId||'').toString().slice(0,8).toUpperCase(),
+    rider: rider || '',
+    action: action,
+    time: new Date().toISOString()
+  });
+  // keep last 500 events only
+  if (events.length > 500) events = events.slice(-500);
+  localStorage.setItem('rider_events', JSON.stringify(events));
+}
+
+function renderRiderAuditLog() {
+  const wrap = document.getElementById('rider-audit-result');
+  if (!wrap) return;
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  if (events.length === 0) {
+    wrap.style.display = 'none';
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.style.display = 'block';
+  const rows = events.slice().reverse().slice(0, 100).map(e => {
+    const time = new Date(e.time).toLocaleString('en-PK');
+    const color = e.action === 'ASSIGNED' ? 'var(--green)' : 'var(--red)';
+    return `<tr>
+      <td style="padding:6px 10px;color:var(--text2);font-size:12px;">${time}</td>
+      <td style="padding:6px 10px;color:var(--text);font-size:12px;font-weight:700;">#${e.orderBill || '—'}</td>
+      <td style="padding:6px 10px;color:var(--orange);font-size:12px;font-weight:700;">${e.rider || '—'}</td>
+      <td style="padding:6px 10px;color:${color};font-size:12px;font-weight:700;">${e.action}</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `
+    <div style="font-family:'Outfit',sans-serif;font-size:13px;font-weight:700;letter-spacing:2px;text-transform:uppercase;color:var(--text3);margin-bottom:8px;">Rider Activity Log</div>
+    <div style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead>
+          <tr style="background:var(--surface2);">
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Time</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Order</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Rider</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Action</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <button onclick="if(confirm('Clear the entire rider audit log?')){localStorage.removeItem('rider_events');renderRiderAuditLog();}" style="margin-top:8px;padding:5px 12px;border-radius:6px;background:rgba(192,57,43,0.15);color:var(--red);border:1px solid rgba(192,57,43,0.3);font-size:11px;font-weight:700;cursor:pointer;">🗑️ Clear Audit Log</button>
+  `;
+}
+
+function recordRiderEvent(orderId, rider, action) {
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  events.push({
+    orderId: orderId,
+    orderBill: (orderId||'').toString().slice(-6).toUpperCase(),
+    rider: rider || '',
+    action: action,
+    time: new Date().toISOString()
+  });
+  localStorage.setItem('rider_events', JSON.stringify(events));
+}
+
+function clearRiderDel(orderId) {
+  sbWrite('kitchen_orders', 'update', { rider: '' }, { eq: [['id', orderId]] });
+  recordRiderEvent(orderId, '', 'CLEARED');
+  showToast('Rider cleared — recorded in audit log', 'info');
+  renderRiderAuditLog();
+  setTimeout(renderDeliveryView, 400);
+}
+
+function renderRiderAuditLog() {
+  const wrap = document.getElementById('rider-audit-result');
+  if (!wrap) return;
+  let events = [];
+  try { events = JSON.parse(localStorage.getItem('rider_events') || '[]'); } catch(e) {}
+  if (events.length === 0) {
+    wrap.style.display = 'none';
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.style.display = 'block';
+  const rows = events.slice().reverse().slice(0, 100).map(e => {
+    const time = new Date(e.time).toLocaleString('en-PK');
+    const color = e.action === 'ASSIGNED' ? 'var(--green)' : 'var(--red)';
+    return `<tr>
+      <td style="padding:6px 10px;color:var(--text2);font-size:12px;">${time}</td>
+      <td style="padding:6px 10px;color:var(--text);font-size:12px;font-weight:700;">#${e.orderBill || '—'}</td>
+      <td style="padding:6px 10px;color:var(--orange);font-size:12px;font-weight:700;">${e.rider || '—'}</td>
+      <td style="padding:6px 10px;color:${color};font-size:12px;font-weight:700;">${e.action}</td>
+    </tr>`;
+  }).join('');
+  wrap.innerHTML = `
+    <div style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
+      <table style="width:100%;border-collapse:collapse;">
+        <thead>
+          <tr style="background:var(--surface2);">
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Time</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Bill</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Rider</th>
+            <th style="text-align:left;padding:8px 10px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;">Action</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <button onclick="localStorage.removeItem('rider_events');renderRiderAuditLog();" style="margin-top:8px;padding:5px 12px;border-radius:6px;background:rgba(192,57,43,0.15);color:var(--red);border:1px solid rgba(192,57,43,0.3);font-size:11px;font-weight:700;cursor:pointer;">🗑️ Clear Audit Log</button>
+  `;
 }
 
 async function updateDeliveryStatus(orderId, status, knownOrder) {
@@ -5486,6 +5685,7 @@ async function updateDeliveryStatus(orderId, status, knownOrder) {
     showToast(`Status → ${status} [${paymentMethod.toUpperCase()}]`, 'success');
 
     if (status === 'OUT' || status === 'PAID') {
+      if (ko && ko.rider) recordRiderEvent(orderId, ko.rider, 'CLEARED');
       voidedOrderIds.add(orderId);
       for (const tname in tableOrders) {
         if (tableOrders[tname].id === orderId || tableOrders[tname].webOrderId === orderId) {
@@ -5568,19 +5768,60 @@ function printDeliverySlip(o) {
   setTimeout(()=>{ window.print(); document.getElementById('print-area').innerHTML=''; },300);
 }
 
-function showRiderAudit(riderName, orders) {
-  const parsedOrders = typeof orders==='string' ? JSON.parse(orders) : orders;
-  const rOrders = parsedOrders.filter(o=>o.rider===riderName);
-  const cash = rOrders.reduce((s,o)=>s+(o.subtotal||0)+(o.delivery_fee||0),0);
-  const fees = rOrders.reduce((s,o)=>s+(o.delivery_fee||0),0);
+async function showRiderAudit(riderName, orders) {
   const result = document.getElementById('rider-audit-result');
-  result.style.display='block';
-  result.innerHTML=`<div class="audit-card">
+  result.style.display = 'block';
+  result.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text3);font-size:12px;">Loading full audit for ${riderName}...</div>`;
+
+  let rOrders = [];
+  
+  // Try to fetch today's transactions from the database
+  if (sb) {
+    try {
+      const today = todayKey();
+      const { data } = await sb.from('shift_transactions')
+        .select('*')
+        .eq('branch', activeBranch)
+        .eq('type', 'Delivery')
+        .eq('date', today);
+        
+      if (data) {
+        // Filter by the rider's name. 
+        // Note: Depending on how you saved it, the rider name might be inside 'items_text' 
+        // or you can match the rider if they were assigned.
+        rOrders = data.filter(tx => {
+          // If rider was saved in items_text as "[Rider: Subhan]"
+          if (tx.items_text && tx.items_text.includes(`[Rider: ${riderName}]`)) return true;
+          // Fallback: check if your table has a dedicated 'rider' column
+          if (tx.rider === riderName) return true;
+          return false;
+        });
+      }
+    } catch(e) { console.warn('Audit fetch failed', e); }
+  }
+
+  // If not found in DB (or offline), check the active screen orders passed in
+  const activeParsed = typeof orders === 'string' ? JSON.parse(orders) : orders;
+  const activeRiderOrders = (activeParsed || []).filter(o => o.rider === riderName);
+  
+  // Combine them so active orders aren't counted twice
+  const activeIds = new Set(activeRiderOrders.map(o => o.id));
+  const completedRiderOrders = rOrders.filter(tx => !activeIds.has(tx.kitchen_order_id));
+
+  const totalOrdersCount = activeRiderOrders.length + completedRiderOrders.length;
+
+  const cash = activeRiderOrders.reduce((s,o) => s + (o.subtotal||0) + (o.delivery_fee||0), 0)
+             + completedRiderOrders.reduce((s,tx) => s + (tx.total||0), 0);
+
+  const fees = activeRiderOrders.reduce((s,o) => s + (o.delivery_fee||0), 0)
+             + completedRiderOrders.reduce((s,tx) => s + (tx.delivery_charge||0), 0);
+
+  result.innerHTML = `<div class="audit-card">
     <div style="font-family:'Outfit',sans-serif;font-size:17px;font-weight:900;margin-bottom:8px;color:white;">${riderName}</div>
-    <div class="audit-row"><span>Orders</span><span>${rOrders.length}</span></div>
+    <div class="audit-row"><span>Orders</span><span>${totalOrdersCount}</span></div>
     <div class="audit-row"><span>Cash Collected</span><span>Rs ${cash}</span></div>
     <div class="audit-row"><span>Delivery Fees</span><span>Rs ${fees}</span></div>
-    <div class="audit-row"><span>Net to Shop</span><span>Rs ${cash-fees}</span></div>
+    <div class="audit-row"><span>Net to Shop</span><span>Rs ${cash - fees}</span></div>
   </div>`;
 }
 
