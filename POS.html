@@ -765,7 +765,8 @@ h1,h2,h3{ font-family:var(--display); font-weight:900; letter-spacing:-0.01em; }
         <button class="btn btn-ghost" id="btnClear">Clear</button>
       </div>
 
-      <a href="#" class="customer-toggle" id="customerToggle">+ Add customer details (optional)</a>
+      <input type="text" id="soldBy" placeholder="Sold by (employee name)" autocomplete="off" style="width:100%; margin-bottom:10px;">
+<a href="#" class="customer-toggle" id="customerToggle">+ Add customer details (optional)</a>
       <div class="customer-fields" id="customerFields">
         <input type="text" id="custName" placeholder="Name">
         <div style="position:relative;">
@@ -2127,7 +2128,7 @@ function resetSale(){
   cart = [];
   discount = null;
   paymentMethod = "cash";
-  $("custName").value = ""; $("custPhone").value = "";
+  $("custName").value = ""; $("custPhone").value = ""; $("soldBy").value = "";
   $("customerFields").classList.remove("open");
   $("tenderedInput").value = "";
   $("ticketRef").textContent = "Unsaved";
@@ -2250,7 +2251,9 @@ async function chargeSaleInner(){
     if(splitParts.length < 1){ showToast("Enter the split amounts first"); return; }
     if(Math.abs(paid - total) >= 0.5){ showToast("Split amounts must add up to " + fmt(total) + " (now " + fmt(paid) + ")", true); return; }
   }
-  const btn = $("btnCharge");
+  const soldBy = $("soldBy").value.trim();
+if(!soldBy){ showToast("Enter the name of the employee who sold this", true); $("soldBy").focus(); return; }
+const btn = $("btnCharge");
   btn.disabled = true; const originalLabel = btn.textContent; btn.textContent = "Processing…";
 
   const custName = $("custName").value.trim() || "Walk-in Customer";
@@ -2291,6 +2294,7 @@ async function chargeSaleInner(){
     source: "pos",
     sale_channel: "in_house",
     cashier_email: currentUser.email,
+    sold_by: soldBy,
     discount_type: discount ? discount.type : null,
     discount_value: discount ? discount.value : null,
     discount_amount: (dAmt + itemDiscountTotal()) || null,
@@ -2343,7 +2347,7 @@ async function chargeSaleInner(){
       return attemptInsertOrder(nextPayload, extraIncluded, statusIdx, nextIdx, nextNotes, depth + 1);
     }
     if(extraIncluded && (msg.includes("column") || msg.includes("could not find") || msg.includes("does not exist") || msg.includes("schema cache"))){
-      const { source, sale_channel, cashier_email, discount_type, discount_value, discount_amount, discount_reason, payment_split, ...stripped } = payload;
+      const { source, sale_channel, cashier_email, sold_by, discount_type, discount_value, discount_amount, discount_reason, payment_split, ...stripped } = payload;
       const nextNotes = notes.concat("some optional report fields (discount, cashier, source) weren't saved — those columns don't exist yet");
       return attemptInsertOrder(stripped, false, statusIdx, payIdx, nextNotes, depth + 1);
     }
@@ -2437,6 +2441,7 @@ function renderReceipt(order, custName, custPhone, snap){
     '<div class="r-row"><span>Order</span><span>'+(order.order_number || order.id)+'</span></div>'+
     '<div class="r-row"><span>Date</span><span>'+when.toLocaleDateString("en-PK")+' '+when.toLocaleTimeString("en-PK",{hour:"2-digit",minute:"2-digit"})+'</span></div>'+
     '<div class="r-row"><span>Cashier</span><span>'+cashierLabel(currentUser)+'</span></div>'+
+(order.sold_by ? '<div class="r-row"><span>Sold by</span><span>'+order.sold_by+'</span></div>' : '')+
     '<div class="r-row"><span>Customer</span><span>'+custName+'</span></div>'+
     (custPhone && custPhone !== "—" ? '<div class="r-row"><span>Phone</span><span>'+custPhone+'</span></div>' : '')+
     '<hr>'+
@@ -2492,6 +2497,7 @@ function renderReceiptFromOrder(order){
     (isDelivery ? '<div class="r-row"><span>Type</span><span>Delivery</span></div>' : '')+
     '<div class="r-row"><span>Date</span><span>'+when.toLocaleDateString("en-PK")+' '+when.toLocaleTimeString("en-PK",{hour:"2-digit",minute:"2-digit"})+'</span></div>'+
     '<div class="r-row"><span>Cashier</span><span>'+(order.cashier_email ? order.cashier_email.split("@")[0] : (order.punched_by_email ? order.punched_by_email.split("@")[0] : "—"))+'</span></div>'+
+    (order.sold_by ? '<div class="r-row"><span>Sold by</span><span>'+order.sold_by+'</span></div>' : '')+
     '<div class="r-row"><span>Customer</span><span>'+custName+'</span></div>'+
     (custPhone ? '<div class="r-row"><span>Phone</span><span>'+custPhone+'</span></div>' : '')+
     (order.courier_name ? '<div class="r-row"><span>Courier</span><span>'+order.courier_name+'</span></div>' : '')+
@@ -3682,7 +3688,7 @@ function renderHistory(scopeNote){
   const rowsHtml =
     '<div class="dc-orders-head">Transactions ('+orders.length+')</div>' +
     '<div style="overflow-x:auto;"><table class="ia-entries-table"><thead><tr>' +
-      '<th>Bill</th><th>Date</th><th>Time</th><th>Staff</th><th>Type</th><th>Name</th><th>Ph No.</th><th>Address</th><th>Items</th><th>Method</th><th>Amount</th><th></th>' +
+      '<th>Bill</th><th>Date</th><th>Time</th><th>Staff</th><th>Sold By</th><th>Type</th><th>Name</th><th>Ph No.</th><th>Address</th><th>Items</th><th>Method</th><th>Amount</th><th></th>' +
     '</tr></thead><tbody>' +
     orders.map(o=>{
       const when = new Date(o.punched_by_pos_at || o.created_at);
@@ -3698,6 +3704,7 @@ function renderHistory(scopeNote){
         '<td>'+when.toLocaleDateString("en-PK")+'</td>' +
         '<td>'+when.toLocaleTimeString("en-PK",{hour:"2-digit",minute:"2-digit"})+'</td>' +
         '<td>'+cashier+'</td>' +
+        '<td>'+(o.sold_by||"—")+'</td>' +
         '<td>'+channel+'</td>' +
         '<td>'+(o.shipping_name||"Walk-in Customer")+'</td>' +
         '<td>'+(o.shipping_phone||"—")+'</td>' +
