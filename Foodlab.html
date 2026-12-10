@@ -6241,6 +6241,46 @@ function _xcCalc(rows) {
   return { cash, online, exp, expRows };
 }
 
+// Live POS figures for one declaration. The window starts at the cashier's
+// first bill after their previous report (not at login) and ends at this
+// attempt's submit time, so a re-login can't hide earlier bills.
+function _xcLive(d) {
+  const end = new Date(d.shift_end).getTime();
+  const prevEnds = _xcDecls
+    .filter(x => x.staff === d.staff && x.session_id !== d.session_id && new Date(x.shift_end).getTime() < end)
+    .map(x => new Date(x.shift_end).getTime());
+  const prevEnd = prevEnds.length ? Math.max(...prevEnds) : 0;
+  const win = _xcRows.filter(t => {
+    if (t.staff !== d.staff) return false;
+    const ts = new Date(t.created_at).getTime();
+    return ts > prevEnd && ts <= end;
+  });
+  if (!win.length) {
+    return { cash: (d.pos_cash || 0) - (d.pos_expenses || 0), online: d.pos_online || 0, exp: d.pos_expenses || 0, start: d.shift_start };
+  }
+  const c = _xcCalc(win);
+  return {
+    cash: Math.round(c.cash - c.exp), online: Math.round(c.online), exp: Math.round(c.exp),
+    start: win.reduce((m, t) => t.created_at < m ? t.created_at : m, win[0].created_at)
+  };
+}
+
+// The window the cashier is measured against when they submit their report.
+async function _declWindow() {
+  let lower = Date.now() - 16 * 3600 * 1000;
+  const { data: prevD } = await sb.from('cashier_declarations').select('shift_end')
+    .eq('branch', activeBranch).eq('staff', currentStaff).neq('session_id', _declSession)
+    .order('shift_end', { ascending: false }).limit(1);
+  if (prevD && prevD[0] && prevD[0].shift_end) lower = Math.max(lower, new Date(prevD[0].shift_end).getTime());
+  const { data: lc } = await sb.from('shift_closures').select('closed_at')
+    .eq('branch', activeBranch).order('closed_at', { ascending: false }).limit(1).maybeSingle();
+  if (lc && lc.closed_at) lower = Math.max(lower, new Date(lc.closed_at).getTime());
+  const rows = await _xcFetchAll(new Date(lower).toISOString(), new Date().toISOString(), currentStaff);
+  let startMs = rows.length ? new Date(rows[0].created_at).getTime() : (shiftStart ? shiftStart.getTime() : Date.now());
+  if (shiftStart && shiftStart.getTime() < startMs) startMs = shiftStart.getTime();
+  return { rows, startISO: new Date(startMs).toISOString() };
+}
+
 // ---------- CASHIER SIDE ----------
 let _declResolve = null, _declSession = '', _declAttempt = 1;
 let _declResume = null;
@@ -6334,10 +6374,11 @@ async function submitDeclaration() {
 
   const btn = document.getElementById('decl-submit-btn');
   btn.disabled = true;
-  let sys;
+  let sys, effStartISO;
   try {
-    const rows = await _xcFetchAll(shiftStart ? shiftStart.toISOString() : _dtLocalToISO(todayKey() + 'T00:00'), new Date().toISOString(), currentStaff);
-    sys = _xcCalc(rows);
+    const w = await _declWindow();
+    sys = _xcCalc(w.rows);
+    effStartISO = w.startISO;
   } catch (e) { btn.disabled = false; showToast('Could not load system figures — check internet', 'error'); return; }
 
   const sc = Math.round(sys.cash), so = Math.round(sys.online), se = Math.round(sys.exp);
@@ -6349,7 +6390,7 @@ async function submitDeclaration() {
     branch: activeBranch, date: todayKey(), staff: currentStaff,
     cash_amount: cash, online_amount: online, expenses_amount: exp, expense_items: expItems,
     pos_cash: sc, pos_online: so, pos_expenses: se, has_mismatch: mismatch, reason,
-    shift_start: shiftStart ? shiftStart.toISOString() : null,
+    shift_start: effStartISO,
     shift_end: new Date().toISOString()
   }]);
   btn.disabled = false;
@@ -6358,7 +6399,24 @@ async function submitDeclaration() {
   if (!mismatch) { showToast('✅ Report matches the system', 'success'); _declFinish(); return; }
   // Second attempt: record it and log out, without revealing the system figures
   if (_declAttempt > 1) { showToast('Correction submitted and recorded', 'success'); _declFinish(); return; }
-  renderDeclResult({ cash, online, exp }, { cash: sc - se, online: so, exp: se }, sys.expRows);
+  renderDeclResultHidden({ cash, online, exp }, { cash: sc - se, online: so, exp: se });
+}
+
+// Shows which lines are wrong, but never the system's numbers.
+function renderDeclResultHidden(ent, sys) {
+  const row = (lbl, a, b) => `<tr><td style="padding:9px 8px;font-weight:600;">${lbl}</td>
+    <td style="padding:9px 8px;text-align:right;font-weight:800;color:${a === b ? 'var(--green)' : 'var(--red)'};">${a === b ? '✓ Matches' : '✗ Does not match'}</td></tr>`;
+  const canRetry = _declAttempt === 1;
+  document.getElementById('decl-sub').textContent = 'Please review your figures';
+  document.getElementById('decl-body').innerHTML = `
+    <div style="background:rgba(192,57,43,0.12);border:1px solid rgba(192,57,43,0.4);border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;font-weight:700;color:var(--red);">⚠️ Some figures don't match the system. Your entry has been recorded.</div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:12px;"><tbody>
+      ${row('Cash', ent.cash, sys.cash)}${row('Online', ent.online, sys.online)}${row('Expenses', ent.exp, sys.exp)}
+    </tbody></table>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px;">Recount your drawer and re-check your slips and expenses, then enter what you actually have.</div>
+    ${canRetry
+      ? '<button class="pay-complete-btn" style="padding:12px;font-size:14px;" onclick="_declAttempt=2;renderDeclForm();">Re-enter correct values</button>'
+      : '<button class="pay-complete-btn" style="padding:12px;font-size:14px;" onclick="_declFinish()">Finish &amp; Logout</button>'}`;
 }
 
 function renderDeclResult(ent, sys, expRows) {
@@ -6575,9 +6633,12 @@ function renderCrossCheck() {
   const sessHtml = Object.values(sessions).map(list => {
     list.sort((a, b) => a.attempt_no - b.attempt_no);
     const first = list[0], last = list[list.length - 1];
-    const chip = first.has_mismatch ? (last.has_mismatch ? ['STILL WRONG', 'var(--red)'] : ['WRONG ON 1ST TRY', 'var(--red)']) : ['CLEAN', 'var(--green)'];
+    const bad = d => { const L = _xcLive(d); return d.cash_amount !== L.cash || d.online_amount !== L.online || d.expenses_amount !== L.exp; };
+    const chip = bad(first) ? (bad(last) ? ['STILL WRONG', 'var(--red)'] : ['WRONG ON 1ST TRY', 'var(--red)']) : ['CLEAN', 'var(--green)'];
+    const liveStart = _xcLive(first).start;
     const body = list.map(d => {
-      const items = [['Cash', d.cash_amount, (d.pos_cash || 0) - (d.pos_expenses || 0)], ['Online', d.online_amount, d.pos_online], ['Expenses', d.expenses_amount, d.pos_expenses]];
+      const L = _xcLive(d);
+      const items = [['Cash', d.cash_amount, L.cash], ['Online', d.online_amount, L.online], ['Expenses', d.expenses_amount, L.exp]];
       return items.map((it, i) => `<tr${i === 0 ? ' style="border-top:2px solid var(--border);"' : ''}>
         ${i === 0 ? `<td rowspan="3" style="font-weight:800;vertical-align:top;white-space:nowrap;">Attempt ${d.attempt_no}<br><span style="font-size:11px;color:var(--text3);font-weight:600;">${fmtT(d.created_at)}</span><br><button onclick="openDeclEdit('${d.id}')" style="margin-top:6px;padding:3px 10px;border-radius:6px;background:rgba(142,68,173,0.15);border:1px solid rgba(142,68,173,0.4);color:#bb77ff;font-family:Outfit,sans-serif;font-size:11px;font-weight:800;cursor:pointer;">✏️ Edit</button></td>` : ''}
         <td style="font-weight:600;">${it[0]}${it[0] === 'Expenses' ? expDetail(d) : ''}</td>
@@ -6588,7 +6649,7 @@ function renderCrossCheck() {
     }).join('');
     return `<div class="cb-section" style="margin-bottom:12px;">
       <div class="cb-head" style="display:flex;justify-content:space-between;align-items:center;">
-        <span>👤 ${_xcEsc(first.staff)} · shift ${first.shift_start ? fmtT(first.shift_start) : '?'} → ${fmtT(first.shift_end)}</span>
+        <span>👤 ${_xcEsc(first.staff)} · shift ${liveStart ? fmtT(liveStart) : '?'} → ${fmtT(last.shift_end)}</span>
         <span style="background:${chip[1]};color:#fff;font-size:10px;font-weight:800;padding:2px 8px;border-radius:20px;">${chip[0]}</span>
       </div>
       <table class="transactions-table"><thead><tr><th></th><th>Item</th><th style="text-align:right;">Cashier says</th><th style="text-align:right;">POS actual</th><th>Difference</th></tr></thead><tbody>${body}</tbody></table>
