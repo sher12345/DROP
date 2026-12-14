@@ -689,7 +689,11 @@ h1,h2,h3{ font-family:var(--display); font-weight:900; letter-spacing:-0.01em; }
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
           Orders
         </button>
-                <button class="topbar-menu-item" id="btnRefunds" style="display:none;">
+                <button class="topbar-menu-item" id="btnSalesmen" style="display:none;">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+  Salesman Sales
+</button>
+<button class="topbar-menu-item" id="btnRefunds" style="display:none;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14l-4-4 4-4"/><path d="M5 10h11a4 4 0 0 1 4 4v1"/></svg>
           Refunds &amp; Exchanges
         </button>
@@ -765,7 +769,7 @@ h1,h2,h3{ font-family:var(--display); font-weight:900; letter-spacing:-0.01em; }
         <button class="btn btn-ghost" id="btnClear">Clear</button>
       </div>
 
-      <input type="text" id="soldBy" placeholder="Sold by (employee name)" autocomplete="off" style="width:100%; margin-bottom:10px;">
+      <select id="soldBy" style="width:100%; margin-bottom:10px;"><option value="">Sold by (select salesman)</option></select>
 <a href="#" class="customer-toggle" id="customerToggle">+ Add customer details (optional)</a>
       <div class="customer-fields" id="customerFields">
         <input type="text" id="custName" placeholder="Name">
@@ -933,6 +937,13 @@ h1,h2,h3{ font-family:var(--display); font-weight:900; letter-spacing:-0.01em; }
 </div>
 
 <!-- ============ ORDERS PANEL (admin only — full order management, mirrors website admin) ============ -->
+<div class="modal-overlay" id="salesmenOverlay">
+  <div class="modal xl">
+    <div class="modal-head"><h3>Salesman Sales</h3><button class="icon-btn" data-close="salesmenOverlay">✕</button></div>
+    <div class="modal-body" id="salesmenBody">Loading…</div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="ordersOverlay">
   <div class="modal xl">
     <div class="modal-head"><h3>Orders</h3><button class="icon-btn" data-close="ordersOverlay">✕</button></div>
@@ -1205,6 +1216,7 @@ async function refreshSession(){
     $("btnManageUsers").style.display = isAdmin ? "flex" : "none"; 
     $("btnManageItems").style.display = (isAdmin || perms.manageItems) ? "flex" : "none";
     $("btnOrdersPanel").style.display = (isAdmin || perms.ordersPanel) ? "flex" : "none";
+    $("btnSalesmen").style.display = isAdmin ? "flex" : "none";
     $("btnExpenses").style.display = (isAdmin || perms.expenses) ? "flex" : "none";
     $("btnDeliveryReturn").style.display = (isAdmin || perms.deliveryReturn) ? "flex" : "none";
     $("btnBalances").style.display = (isAdmin || perms.punchDelivery) ? "flex" : "none";
@@ -1218,6 +1230,7 @@ async function refreshSession(){
     $("deliveryOnlyView").style.display = isDelivery ? "block" : "none";
     deliveryInlineMode = isDelivery;
 
+    loadSalesmen();
     // 4. BOOT (business day was already loaded in parallel above)
     updateCloseDayButton();
 
@@ -1899,6 +1912,7 @@ function wireEvents(){
   $("btnManageItems").addEventListener("click", openManageItems);
   $("btnManageUsers").addEventListener("click", openManageUsers);
   $("btnOrdersPanel").addEventListener("click", openOrdersPanel);
+  $("btnSalesmen").addEventListener("click", openSalesmen);
   $("btnRefunds").addEventListener("click", openRefunds);
   $("btnExportCustomers").addEventListener("click", exportCustomersCsv);
   $("odSaveBtn").addEventListener("click", saveOrderDetailPOS);
@@ -7322,7 +7336,230 @@ async function createManualOrder(){
   btn.disabled = false;
   openManualOrderForm(); // Clears form and re-renders
 }
+/* ============ SALESMAN LIST + PERSON-WISE SALES ============ */
+let SALESMEN = [], smFrom = "", smTo = "", smSel = "__all__", smOrders = [];
+const SM_LS_KEY = "drop_salesmen_v1";
+const smEsc = s => String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const smNorm = s => String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const smTitle = s => String(s||"").trim().replace(/\s+/g," ").toLowerCase().replace(/(^|\s)\S/g, c=>c.toUpperCase());
+function smToday(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function smSaveLocal(){ try{ localStorage.setItem(SM_LS_KEY, JSON.stringify(SALESMEN)); }catch(e){} }
 
+async function loadSalesmen(){
+  let names = null;
+  try{
+    const { data, error } = await supa.from("pos_salesmen").select("name").order("name");
+    if(!error && data) names = data.map(r=>r.name);
+  }catch(e){}
+  if(names === null){
+    try{ names = JSON.parse(localStorage.getItem(SM_LS_KEY) || "[]"); }catch(e){ names = []; }
+  }
+  SALESMEN = names.slice().sort((a,b)=>a.localeCompare(b));
+  fillSoldBy();
+}
+
+function fillSoldBy(){
+  const sel = $("soldBy"); if(!sel) return;
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">Sold by (select salesman)</option>' +
+    SALESMEN.map(n=>'<option value="'+smEsc(n)+'">'+smEsc(n)+'</option>').join("");
+  sel.value = SALESMEN.includes(keep) ? keep : "";
+}
+
+async function smAdd(name){
+  name = smTitle(name);
+  if(!name){ showToast("Type a name first"); return false; }
+  if(SALESMEN.some(n=>smNorm(n)===smNorm(name))){ showToast(name + " is already in the list", true); return false; }
+  const { error } = await supa.from("pos_salesmen").insert({ name });
+  SALESMEN.push(name);
+  SALESMEN.sort((a,b)=>a.localeCompare(b));
+  smSaveLocal();
+  if(error) showToast(name + " added on this device only — run the pos_salesmen SQL to share it with other registers", true);
+  else showToast(name + " added — now in the POS dropdown");
+  fillSoldBy();
+  return true;
+}
+
+async function smRemove(name){
+  if(!confirm('Remove "'+name+'" from the POS dropdown?\nTheir past sales stay in the report.')) return;
+  SALESMEN = SALESMEN.filter(n=>n!==name);
+  smSaveLocal();
+  const { error } = await supa.from("pos_salesmen").delete().eq("name", name);
+  if(error) showToast("Removed on this device only — check the pos_salesmen table permissions", true);
+  else showToast(name + " removed from the dropdown");
+  if(smNorm(smSel)===smNorm(name)) smSel = "__all__";
+  fillSoldBy(); smRender();
+}
+
+/* Merge / rename: ticks several spellings -> one name. Rewrites sold_by on ALL past orders. */
+async function smMergeSelected(){
+  const picked = [...document.querySelectorAll(".smPick:checked")].map(c=>c.dataset.smpick);
+  if(!picked.length){ showToast("Tick the names you want to merge first"); return; }
+
+  // suggest the spelling with the most orders
+  let best = picked[0], bestCount = -1;
+  picked.forEach(n=>{
+    const c = smOrders.filter(o=>smNorm(o.sold_by)===n).length;
+    if(c > bestCount){ best = n; bestCount = c; }
+  });
+  const rawBest = (smOrders.find(o=>smNorm(o.sold_by)===best)||{}).sold_by || best;
+  let target = prompt("Merge " + picked.length + " name(s) into ONE name.\nType the correct name:", smTitle(rawBest));
+  if(target === null) return;
+  target = smTitle(target);
+  if(!target){ showToast("Name can't be empty", true); return; }
+  if(!confirm('Change every bill under these names to "'+target+'"?\nThis updates all dates and can\'t be undone.')) return;
+
+  // every exact spelling seen for the picked names (+ the list entries)
+  const variants = new Set();
+  smOrders.forEach(o=>{ if(picked.includes(smNorm(o.sold_by))) variants.add(String(o.sold_by).trim()); });
+  SALESMEN.forEach(n=>{ if(picked.includes(smNorm(n))) variants.add(n); });
+
+  let changed = 0, failed = null;
+  for(const v of variants){
+    const pattern = v.replace(/[\\%_]/g, m=>"\\"+m); // ilike with no wildcards = case-insensitive exact match
+    const { data, error } = await supa.from("orders").update({ sold_by: target }).ilike("sold_by", pattern).select("id");
+    if(error){ failed = error.message; break; }
+    changed += (data||[]).length;
+  }
+  if(failed){ showToast("Couldn't merge: " + failed, true); return; }
+
+  // fix the dropdown list: drop old spellings, keep/add the target
+  const toRemove = SALESMEN.filter(n=>picked.includes(smNorm(n)) && n !== target);
+  SALESMEN = SALESMEN.filter(n=>!toRemove.includes(n));
+  for(const n of toRemove){ await supa.from("pos_salesmen").delete().eq("name", n); }
+  if(!SALESMEN.some(n=>smNorm(n)===smNorm(target))){
+    SALESMEN.push(target);
+    await supa.from("pos_salesmen").insert({ name: target });
+  }
+  SALESMEN.sort((a,b)=>a.localeCompare(b));
+  smSaveLocal();
+  fillSoldBy();
+
+  smSel = "__all__";
+  showToast("Merged into " + target + " — " + changed + " bills updated");
+  $("salesmenBody").style.opacity = ".5";
+  await smLoadOrders();
+  smRender();
+}
+
+async function openSalesmen(){
+  if(!isAdminUser(currentUser)){ showToast("Salesman Sales is admin-only", true); return; }
+  if(!smFrom){ smFrom = smTo = smToday(); }
+  $("salesmenOverlay").classList.add("show");
+  $("salesmenBody").innerHTML = "Loading…";
+  await loadSalesmen();
+  await smLoadOrders();
+  smRender();
+}
+
+async function smLoadOrders(){
+  const from = new Date(smFrom+"T00:00:00").toISOString();
+  const to   = new Date(smTo+"T23:59:59.999").toISOString();
+  let rows = [];
+  for(;;){
+    const { data, error } = await supa.from("orders").select("*")
+      .not("sold_by","is",null).gte("created_at",from).lte("created_at",to)
+      .order("created_at",{ascending:false}).range(rows.length, rows.length+999);
+    if(error){ showToast("Couldn't load sales: "+error.message, true); break; }
+    rows = rows.concat(data||[]);
+    if(!data || data.length<1000) break;
+  }
+  smOrders = rows.filter(o => o.status!=="cancelled" && smNorm(o.sold_by)!=="");
+}
+
+function smRender(){
+  // one entry per normalised name: list names win, otherwise first spelling seen in bills
+  const map = new Map();
+  SALESMEN.forEach(n=>map.set(smNorm(n), n));
+  smOrders.forEach(o=>{ if(!map.has(smNorm(o.sold_by))) map.set(smNorm(o.sold_by), String(o.sold_by).trim()); });
+  const people = [...map.entries()].map(([norm,name])=>({ norm, name, inList: SALESMEN.some(n=>smNorm(n)===norm) }));
+
+  const sum = list => list.reduce((s,o)=>s+Number(o.total||0),0);
+  const mine = smSel==="__all__" ? smOrders : smOrders.filter(o=>smNorm(o.sold_by)===smNorm(smSel));
+  const total = sum(mine);
+
+  const chip = (val,label,on)=>'<button data-smsel="'+smEsc(val)+'" style="padding:6px 14px;border-radius:20px;border:1.5px solid '+(on?'var(--ink)':'var(--line-soft)')+';background:'+(on?'var(--ink)':'transparent')+';color:'+(on?'#fff':'inherit')+';font-weight:700;font-size:12px;cursor:pointer;">'+smEsc(label)+'</button>';
+
+  const dates =
+    '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">' +
+      '<input type="date" id="smFrom" value="'+smFrom+'"> <span>to</span> <input type="date" id="smTo" value="'+smTo+'">' +
+    '</div>';
+
+  const chips =
+    '<div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--grey);margin-bottom:8px;">Salesman</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">' +
+      chip("__all__","All ("+smOrders.length+")",smSel==="__all__") +
+      people.map(p=>chip(p.name, p.name+" ("+smOrders.filter(o=>smNorm(o.sold_by)===p.norm).length+")", smNorm(smSel)===p.norm)).join("") +
+    '</div>';
+
+  const cards =
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px;">' +
+      '<div class="dc-card"><div class="dc-lbl">'+(smSel==="__all__"?"All salesmen":smEsc(smSel))+' · Orders</div><div class="dc-val">'+mine.length+'</div></div>' +
+      '<div class="dc-card grand"><div class="dc-lbl">Total Sales</div><div class="dc-val">'+fmt(total)+'</div></div>' +
+      '<div class="dc-card"><div class="dc-lbl">Average Bill</div><div class="dc-val">'+fmt(mine.length?total/mine.length:0)+'</div></div>' +
+    '</div>';
+
+  const perPerson = smSel!=="__all__" ? "" :
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">' +
+      '<div style="font-size:11.5px;color:var(--grey);">Same person spelled differently? Tick those names, then merge them into one.</div>' +
+      '<button class="btn btn-primary" id="smMergeBtn" style="padding:9px 14px;font-size:10.5px;">Merge / Rename ticked names</button>' +
+    '</div>' +
+    '<table class="ia-entries-table" style="margin-bottom:16px;"><thead><tr><th></th><th>Salesman</th><th>Orders</th><th>Sales</th><th>POS dropdown</th></tr></thead><tbody>' +
+    (people.length ? people.map(p=>{
+      const l = smOrders.filter(o=>smNorm(o.sold_by)===p.norm);
+      return '<tr><td><input type="checkbox" class="smPick" data-smpick="'+smEsc(p.norm)+'"></td>' +
+        '<td><b>'+smEsc(p.name)+'</b></td><td>'+l.length+'</td><td>'+fmt(sum(l))+'</td>' +
+        '<td>'+(p.inList
+          ? '<span style="color:var(--green);font-weight:700;font-size:11px;">✓ In dropdown</span>'
+          : '<button class="btn btn-ghost" data-smaddlist="'+smEsc(p.name)+'" style="padding:5px 10px;font-size:10px;">+ Add to dropdown</button>') +
+        '</td></tr>';
+    }).join("") : '<tr><td colspan="5">No salesmen yet — add one below.</td></tr>') +
+    '</tbody></table>';
+
+  const rows = mine.length ? '<div style="overflow-x:auto;"><table class="ia-entries-table"><thead><tr>' +
+    '<th>Bill</th><th>Time</th>'+(smSel==="__all__"?'<th>Salesman</th>':'')+'<th>Customer</th><th>Method</th><th>Amount</th></tr></thead><tbody>' +
+    mine.map(o=>'<tr><td>'+smEsc(o.order_number||o.id)+'</td>' +
+      '<td>'+new Date(o.created_at).toLocaleString("en-PK",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"})+'</td>' +
+      (smSel==="__all__"?'<td>'+smEsc(o.sold_by)+'</td>':'') +
+      '<td>'+smEsc(o.shipping_name||"—")+'</td><td>'+smEsc(o.payment_method||"—")+'</td><td>'+fmt(o.total)+'</td></tr>').join("") +
+    '</tbody></table></div>' : '<div class="dv-empty">No sales for this selection.</div>';
+
+  const manage =
+    '<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--line-soft);">' +
+      '<div style="font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--grey);margin-bottom:4px;">Manage salesmen (POS dropdown)</div>' +
+      '<div style="font-size:11.5px;color:var(--grey);margin-bottom:10px;">These are the names cashiers can pick under "Sold by" at the register.</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
+        (SALESMEN.length ? SALESMEN.map(n=>'<span style="display:inline-flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;border:1px solid var(--line);border-radius:20px;font-size:12.5px;font-weight:700;background:var(--paper-2);">'+smEsc(n)+'<button data-smdel="'+smEsc(n)+'" title="Remove from dropdown" style="border:none;background:var(--red);color:#fff;width:18px;height:18px;border-radius:50%;cursor:pointer;font-size:10px;line-height:1;">✕</button></span>').join("") : '<span style="color:var(--grey);font-size:12px;">No salesmen added yet.</span>') +
+      '</div>' +
+      '<div style="display:flex;gap:8px;"><input type="text" id="smAddInput" placeholder="New salesman name, then press Enter" autocomplete="off" style="flex:1;"><button class="btn btn-primary" id="smAddBtn" style="padding:11px 18px;font-size:11px;">+ Add</button></div>' +
+    '</div>';
+
+  const body = $("salesmenBody");
+  body.style.opacity = "1";
+  body.innerHTML = dates + chips + cards + perPerson + rows + manage;
+
+  body.querySelectorAll("[data-smsel]").forEach(b=>b.addEventListener("click",()=>{ smSel=b.dataset.smsel; smRender(); }));
+  body.querySelectorAll("[data-smdel]").forEach(b=>b.addEventListener("click",()=>smRemove(b.dataset.smdel)));
+  body.querySelectorAll("[data-smaddlist]").forEach(b=>b.addEventListener("click", async ()=>{ await smAdd(b.dataset.smaddlist); smRender(); }));
+  const mergeBtn = $("smMergeBtn");
+  if(mergeBtn) mergeBtn.addEventListener("click", smMergeSelected);
+
+  const doAdd = async ()=>{
+    const inp = $("smAddInput");
+    const ok = await smAdd(inp.value);
+    if(ok){ smRender(); const n = $("smAddInput"); if(n) n.focus(); }
+  };
+  $("smAddBtn").addEventListener("click", doAdd);
+  $("smAddInput").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); doAdd(); } });
+
+  const reload = async ()=>{
+    smFrom = $("smFrom").value || smToday(); smTo = $("smTo").value || smFrom;
+    if(smTo < smFrom) smTo = smFrom;
+    body.style.opacity = ".5"; await smLoadOrders(); smRender();
+  };
+  $("smFrom").addEventListener("change", reload);
+  $("smTo").addEventListener("change", reload);
+}
 })();
 </script>
 </body>
