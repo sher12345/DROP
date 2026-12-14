@@ -6399,7 +6399,7 @@ async function submitDeclaration() {
   if (!mismatch) { showToast('✅ Report matches the system', 'success'); _declFinish(); return; }
   // Second attempt: record it and log out, without revealing the system figures
   if (_declAttempt > 1) { showToast('Correction submitted and recorded', 'success'); _declFinish(); return; }
-  renderDeclResultHidden({ cash, online, exp }, { cash: sc - se, online: so, exp: se });
+  renderDeclResult({ cash, online, exp }, { cash: sc - se, online: so, exp: se }, sys.expRows || []);
 }
 
 // Shows which lines are wrong, but never the system's numbers.
